@@ -1604,7 +1604,7 @@ struct ContentView: View {
     @State private var commandPaletteMode: CommandPaletteMode = .commands
     @State private var commandPaletteRenameDraft: String = ""
     @State private var commandPaletteWorkspaceDescriptionDraft: String = ""
-    @State private var commandPaletteWorkspaceDescriptionHeight: CGFloat = CommandPaletteMultilineTextEditor.defaultMinimumHeight
+    @State private var commandPaletteWorkspaceDescriptionHeight: CGFloat = CommandPaletteSearchFieldRepresentable.defaultMultilineMinimumHeight
     @State private var commandPaletteSelectedResultIndex: Int = 0
     @State private var commandPaletteSelectionAnchorCommandID: String?
     @State private var commandPaletteHoveredResultIndex: Int?
@@ -3704,6 +3704,8 @@ struct ContentView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 CommandPaletteSearchFieldRepresentable(
+                    style: .search,
+                    accessibilityIdentifier: "CommandPaletteSearchField",
                     placeholder: commandPaletteSearchPlaceholder,
                     text: $commandPaletteQuery,
                     isFocused: Binding(
@@ -3947,16 +3949,23 @@ struct ContentView: View {
         target: CommandPaletteWorkspaceDescriptionTarget
     ) -> some View {
         VStack(spacing: 0) {
-            CommandPaletteMultilineTextEditor(
-                text: $commandPaletteWorkspaceDescriptionDraft,
-                placeholder: target.placeholder,
-                accessibilityLabel: target.title,
+            CommandPaletteSearchFieldRepresentable(
+                style: .multiline(
+                    accessibilityLabel: target.title,
+                    measuredHeight: $commandPaletteWorkspaceDescriptionHeight
+                ),
                 accessibilityIdentifier: "CommandPaletteWorkspaceDescriptionEditor",
-                isFocused: commandPaletteShouldFocusWorkspaceDescriptionEditor,
-                measuredHeight: $commandPaletteWorkspaceDescriptionHeight,
+                placeholder: target.placeholder,
+                text: $commandPaletteWorkspaceDescriptionDraft,
+                isFocused: Binding(
+                    get: { commandPaletteShouldFocusWorkspaceDescriptionEditor },
+                    set: { commandPaletteShouldFocusWorkspaceDescriptionEditor = $0 }
+                ),
                 onSubmit: {
                     applyWorkspaceDescriptionFlow(target: target, proposedDescription: commandPaletteWorkspaceDescriptionDraft)
-                }
+                },
+                onEscape: { dismissCommandPalette() },
+                onMoveSelection: { _ in }
             )
             .frame(height: commandPaletteWorkspaceDescriptionHeight)
             .padding(.horizontal, 9)
@@ -4018,6 +4027,18 @@ struct ContentView: View {
     // Keep navigation on the AppKit field editor so deleting the ">" prefix
     // cannot drop the palette's arrow-key handlers during the scope switch.
     private struct CommandPaletteSearchFieldRepresentable: NSViewRepresentable {
+        static let defaultMultilineMinimumHeight: CGFloat = 102
+
+        enum Style {
+            case search
+            case multiline(
+                accessibilityLabel: String,
+                measuredHeight: Binding<CGFloat>
+            )
+        }
+
+        let style: Style
+        let accessibilityIdentifier: String
         let placeholder: String
         @Binding var text: String
         @Binding var isFocused: Bool
@@ -4025,7 +4046,7 @@ struct ContentView: View {
         let onEscape: () -> Void
         let onMoveSelection: (Int) -> Void
 
-        final class Coordinator: NSObject, NSTextFieldDelegate {
+        final class Coordinator: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             var parent: CommandPaletteSearchFieldRepresentable
             var isProgrammaticMutation = false
             weak var parentField: CommandPaletteNativeTextField?
@@ -4087,33 +4108,58 @@ struct ContentView: View {
             func handleKeyEvent(_ event: NSEvent, editor: NSTextView?) -> Bool {
                 guard !(editor?.hasMarkedText() ?? false) else { return false }
 
-                if let delta = commandPaletteSelectionDeltaForKeyboardNavigation(
-                    flags: event.modifierFlags,
-                    chars: event.characters ?? event.charactersIgnoringModifiers ?? "",
-                    keyCode: event.keyCode
-                ) {
-                    parent.onMoveSelection(delta)
-                    return true
-                }
-
-                if shouldSubmitCommandPaletteWithReturn(
-                    keyCode: event.keyCode,
-                    flags: event.modifierFlags
-                ) {
-                    parent.onSubmit()
-                    return true
-                }
-
-                if event.keyCode == 53,
-                   event.modifierFlags
+                let normalizedFlags = event.modifierFlags
                     .intersection(.deviceIndependentFlagsMask)
                     .subtracting([.numericPad, .function, .capsLock])
-                    .isEmpty {
+
+                switch parent.style {
+                case .search:
+                    if let delta = commandPaletteSelectionDeltaForKeyboardNavigation(
+                        flags: event.modifierFlags,
+                        chars: event.characters ?? event.charactersIgnoringModifiers ?? "",
+                        keyCode: event.keyCode
+                    ) {
+                        parent.onMoveSelection(delta)
+                        return true
+                    }
+
+                    if shouldSubmitCommandPaletteWithReturn(
+                        keyCode: event.keyCode,
+                        flags: event.modifierFlags
+                    ) {
+                        parent.onSubmit()
+                        return true
+                    }
+                case .multiline:
+                    if event.keyCode == 36 || event.keyCode == 76 {
+                        if normalizedFlags.isEmpty {
+                            parent.onSubmit()
+                            return true
+                        }
+                        if normalizedFlags == [.shift] {
+                            return false
+                        }
+                    }
+                }
+
+                if event.keyCode == 53, normalizedFlags.isEmpty {
                     parent.onEscape()
                     return true
                 }
 
                 return false
+            }
+
+            func handleTextInputDidBeginEditing() {
+                if !parent.isFocused {
+                    DispatchQueue.main.async {
+                        self.parent.isFocused = true
+                    }
+                }
+            }
+
+            func updateMeasuredHeight(_ height: CGFloat) {
+                parent.updateMeasuredHeight(height)
             }
 
             func attachEditorTextDidChangeObserverIfNeeded(_ editor: NSTextView) {
@@ -4145,163 +4191,171 @@ struct ContentView: View {
             Coordinator(parent: self)
         }
 
-        func makeNSView(context: Context) -> CommandPaletteNativeTextField {
-            let field = CommandPaletteNativeTextField(frame: .zero)
-            field.font = .systemFont(ofSize: 13)
-            field.placeholderString = placeholder
-            field.setAccessibilityIdentifier("CommandPaletteSearchField")
-            field.delegate = context.coordinator
-            field.stringValue = text
-            field.isEditable = true
-            field.isSelectable = true
-            field.isEnabled = true
-            field.onHandleKeyEvent = { [weak coordinator = context.coordinator] event, editor in
-                coordinator?.handleKeyEvent(event, editor: editor) ?? false
+        func makeNSView(context: Context) -> NSView {
+            switch style {
+            case .search:
+                let field = CommandPaletteNativeTextField(frame: .zero)
+                field.font = .systemFont(ofSize: 13)
+                field.placeholderString = placeholder
+                field.setAccessibilityIdentifier(accessibilityIdentifier)
+                field.delegate = context.coordinator
+                field.stringValue = text
+                field.isEditable = true
+                field.isSelectable = true
+                field.isEnabled = true
+                field.onHandleKeyEvent = { [weak coordinator = context.coordinator] event, editor in
+                    coordinator?.handleKeyEvent(event, editor: editor) ?? false
+                }
+                context.coordinator.parentField = field
+                return field
+            case .multiline(let accessibilityLabel, _):
+                let view = CommandPaletteMultilineTextEditorView()
+                view.placeholder = placeholder
+                view.textView.string = text
+                view.textView.delegate = context.coordinator
+                view.textView.onHandleKeyEvent = { [weak coordinator = context.coordinator] event, editor in
+                    coordinator?.handleKeyEvent(event, editor: editor) ?? false
+                }
+                view.textView.onDidBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+                    coordinator?.handleTextInputDidBeginEditing()
+                }
+                view.onHeightChange = { [weak coordinator = context.coordinator] height in
+                    coordinator?.updateMeasuredHeight(height)
+                }
+                view.textView.setAccessibilityLabel(accessibilityLabel)
+                view.textView.setAccessibilityIdentifier(accessibilityIdentifier)
+                view.setAccessibilityIdentifier(accessibilityIdentifier)
+                return view
             }
-            context.coordinator.parentField = field
-            return field
         }
 
-        func updateNSView(_ nsView: CommandPaletteNativeTextField, context: Context) {
+        func updateNSView(_ nsView: NSView, context: Context) {
             context.coordinator.parent = self
-            context.coordinator.parentField = nsView
-            nsView.placeholderString = placeholder
+            switch style {
+            case .search:
+                guard let nsView = nsView as? CommandPaletteNativeTextField else { return }
+                context.coordinator.parentField = nsView
+                nsView.placeholderString = placeholder
 
-            if let editor = nsView.currentEditor() as? NSTextView {
-                context.coordinator.attachEditorTextDidChangeObserverIfNeeded(editor)
-                if editor.string != text, !editor.hasMarkedText() {
-                    context.coordinator.isProgrammaticMutation = true
-                    editor.string = text
+                if let editor = nsView.currentEditor() as? NSTextView {
+                    context.coordinator.attachEditorTextDidChangeObserverIfNeeded(editor)
+                    if editor.string != text, !editor.hasMarkedText() {
+                        context.coordinator.isProgrammaticMutation = true
+                        editor.string = text
+                        nsView.stringValue = text
+                        context.coordinator.isProgrammaticMutation = false
+                    }
+                } else if nsView.stringValue != text {
+                    context.coordinator.detachEditorTextDidChangeObserver()
                     nsView.stringValue = text
-                    context.coordinator.isProgrammaticMutation = false
+                } else {
+                    context.coordinator.detachEditorTextDidChangeObserver()
                 }
-            } else if nsView.stringValue != text {
-                context.coordinator.detachEditorTextDidChangeObserver()
-                nsView.stringValue = text
-            } else {
-                context.coordinator.detachEditorTextDidChangeObserver()
-            }
 
-            guard let window = nsView.window else { return }
-            let firstResponder = window.firstResponder
-            let isFirstResponder =
-                firstResponder === nsView ||
-                nsView.currentEditor() != nil ||
-                ((firstResponder as? NSTextView)?.delegate as? NSTextField) === nsView
+                guard let window = nsView.window else { return }
+                let firstResponder = window.firstResponder
+                let isFirstResponder =
+                    firstResponder === nsView ||
+                    nsView.currentEditor() != nil ||
+                    ((firstResponder as? NSTextView)?.delegate as? NSTextField) === nsView
 
-            if isFocused, !isFirstResponder, context.coordinator.pendingFocusRequest != true {
-                context.coordinator.pendingFocusRequest = true
-                DispatchQueue.main.async { [weak nsView, weak coordinator = context.coordinator] in
-                    coordinator?.pendingFocusRequest = nil
-                    guard let coordinator, coordinator.parent.isFocused else { return }
-                    guard let nsView, let window = nsView.window else { return }
-                    let firstResponder = window.firstResponder
-                    let alreadyFocused =
-                        firstResponder === nsView ||
-                        nsView.currentEditor() != nil ||
-                        ((firstResponder as? NSTextView)?.delegate as? NSTextField) === nsView
-                    guard !alreadyFocused else { return }
-                    window.makeFirstResponder(nsView)
+                if isFocused, !isFirstResponder, context.coordinator.pendingFocusRequest != true {
+                    context.coordinator.pendingFocusRequest = true
+                    DispatchQueue.main.async { [weak nsView, weak coordinator = context.coordinator] in
+                        coordinator?.pendingFocusRequest = nil
+                        guard let coordinator, coordinator.parent.isFocused else { return }
+                        guard let nsView, let window = nsView.window else { return }
+                        let firstResponder = window.firstResponder
+                        let alreadyFocused =
+                            firstResponder === nsView ||
+                            nsView.currentEditor() != nil ||
+                            ((firstResponder as? NSTextView)?.delegate as? NSTextField) === nsView
+                        guard !alreadyFocused else { return }
+                        window.makeFirstResponder(nsView)
+                    }
                 }
-            }
-        }
-
-        static func dismantleNSView(_ nsView: CommandPaletteNativeTextField, coordinator: Coordinator) {
-            nsView.delegate = nil
-            nsView.onHandleKeyEvent = nil
-            coordinator.detachEditorTextDidChangeObserver()
-            coordinator.parentField = nil
-        }
-    }
-
-    private struct CommandPaletteMultilineTextEditor: NSViewRepresentable {
-        static let defaultMinimumHeight: CGFloat = 102
-
-        @Binding var text: String
-        let placeholder: String
-        let accessibilityLabel: String
-        let accessibilityIdentifier: String
-        let isFocused: Bool
-        @Binding var measuredHeight: CGFloat
-        let onSubmit: () -> Void
-
-        func makeCoordinator() -> Coordinator {
-            Coordinator(parent: self)
-        }
-
-        func makeNSView(context: Context) -> CommandPaletteMultilineTextEditorView {
-            let view = CommandPaletteMultilineTextEditorView()
-            view.placeholder = placeholder
-            view.textView.string = text
-            view.textView.delegate = context.coordinator
-            view.textView.onSubmit = onSubmit
-            view.onHeightChange = { [weak coordinator = context.coordinator] height in
-                coordinator?.updateMeasuredHeight(height)
-            }
-            view.textView.setAccessibilityLabel(accessibilityLabel)
-            view.textView.setAccessibilityIdentifier(accessibilityIdentifier)
-            view.setAccessibilityIdentifier(accessibilityIdentifier)
-            return view
-        }
-
-        func updateNSView(_ nsView: CommandPaletteMultilineTextEditorView, context: Context) {
-            context.coordinator.parent = self
-            if nsView.textView.string != text {
-                nsView.textView.string = text
-            }
-            nsView.placeholder = placeholder
-            nsView.textView.onSubmit = onSubmit
-            nsView.onHeightChange = { [weak coordinator = context.coordinator] height in
-                coordinator?.updateMeasuredHeight(height)
-            }
-            nsView.textView.setAccessibilityLabel(accessibilityLabel)
-            nsView.textView.setAccessibilityIdentifier(accessibilityIdentifier)
-            nsView.setAccessibilityIdentifier(accessibilityIdentifier)
-            nsView.wantsTextFocus = isFocused
-            nsView.recalculateHeight()
-        }
-
-        final class Coordinator: NSObject, NSTextViewDelegate {
-            var parent: CommandPaletteMultilineTextEditor
-
-            init(parent: CommandPaletteMultilineTextEditor) {
-                self.parent = parent
-            }
-
-            func textDidChange(_ notification: Notification) {
-                guard let textView = notification.object as? NSTextView else { return }
-                parent.text = textView.string
-            }
-
-            func updateMeasuredHeight(_ height: CGFloat) {
-                guard abs(parent.measuredHeight - height) > 0.5 else { return }
-                DispatchQueue.main.async {
-                    self.parent.measuredHeight = height
+            case .multiline(let accessibilityLabel, _):
+                guard let nsView = nsView as? CommandPaletteMultilineTextEditorView else { return }
+                if nsView.textView.string != text {
+                    nsView.textView.string = text
                 }
+                nsView.placeholder = placeholder
+                nsView.textView.onHandleKeyEvent = { [weak coordinator = context.coordinator] event, editor in
+                    coordinator?.handleKeyEvent(event, editor: editor) ?? false
+                }
+                nsView.textView.onDidBecomeFirstResponder = { [weak coordinator = context.coordinator] in
+                    coordinator?.handleTextInputDidBeginEditing()
+                }
+                nsView.onHeightChange = { [weak coordinator = context.coordinator] height in
+                    coordinator?.updateMeasuredHeight(height)
+                }
+                nsView.textView.setAccessibilityLabel(accessibilityLabel)
+                nsView.textView.setAccessibilityIdentifier(accessibilityIdentifier)
+                nsView.setAccessibilityIdentifier(accessibilityIdentifier)
+                nsView.wantsTextFocus = isFocused
+                nsView.recalculateHeight()
+            }
+        }
+
+        static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+            switch nsView {
+            case let field as CommandPaletteNativeTextField:
+                field.delegate = nil
+                field.onHandleKeyEvent = nil
+                coordinator.detachEditorTextDidChangeObserver()
+                coordinator.parentField = nil
+            case let view as CommandPaletteMultilineTextEditorView:
+                view.textView.delegate = nil
+                view.textView.onHandleKeyEvent = nil
+                view.textView.onDidBecomeFirstResponder = nil
+                view.onHeightChange = nil
+            default:
+                break
+            }
+        }
+
+        private func updateMeasuredHeight(_ height: CGFloat) {
+            guard case let .multiline(_, measuredHeight) = style else { return }
+            guard abs(measuredHeight.wrappedValue - height) > 0.5 else { return }
+            DispatchQueue.main.async {
+                measuredHeight.wrappedValue = height
             }
         }
     }
 
     private final class CommandPaletteMultilineTextView: NSTextView {
-        var onSubmit: (() -> Void)?
+        var onHandleKeyEvent: ((NSEvent, NSTextView?) -> Bool)?
+        var onDidBecomeFirstResponder: (() -> Void)?
 
         override var acceptsFirstResponder: Bool { true }
 
+        override func becomeFirstResponder() -> Bool {
+            let becameFirstResponder = super.becomeFirstResponder()
+            if becameFirstResponder {
+                onDidBecomeFirstResponder?()
+            }
+            return becameFirstResponder
+        }
+
         override func keyDown(with event: NSEvent) {
-            let normalizedFlags = event.modifierFlags
-                .intersection(.deviceIndependentFlagsMask)
-                .subtracting([.numericPad, .function, .capsLock])
-            if event.keyCode == 36 || event.keyCode == 76 {
-                if normalizedFlags.isEmpty {
-                    onSubmit?()
-                    return
-                }
-                if normalizedFlags == [.shift] {
-                    super.keyDown(with: event)
-                    return
-                }
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
+            if onHandleKeyEvent?(event, self) == true {
+                return
             }
             super.keyDown(with: event)
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if hasMarkedText() {
+                return super.performKeyEquivalent(with: event)
+            }
+            if onHandleKeyEvent?(event, self) == true {
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
         }
     }
 
@@ -7395,7 +7449,7 @@ struct ContentView: View {
         commandPaletteQuery = ""
         commandPaletteRenameDraft = ""
         commandPaletteWorkspaceDescriptionDraft = ""
-        commandPaletteWorkspaceDescriptionHeight = CommandPaletteMultilineTextEditor.defaultMinimumHeight
+        commandPaletteWorkspaceDescriptionHeight = CommandPaletteSearchFieldRepresentable.defaultMultilineMinimumHeight
         commandPaletteSelectedResultIndex = 0
         commandPaletteSelectionAnchorCommandID = nil
         commandPaletteHoveredResultIndex = nil
@@ -7879,7 +7933,7 @@ struct ContentView: View {
 
     private func startWorkspaceDescriptionFlow(_ target: CommandPaletteWorkspaceDescriptionTarget) {
         commandPaletteWorkspaceDescriptionDraft = target.currentDescription
-        commandPaletteWorkspaceDescriptionHeight = CommandPaletteMultilineTextEditor.defaultMinimumHeight
+        commandPaletteWorkspaceDescriptionHeight = CommandPaletteSearchFieldRepresentable.defaultMultilineMinimumHeight
         commandPaletteMode = .workspaceDescriptionInput(target)
         resetCommandPaletteWorkspaceDescriptionFocus()
         syncCommandPaletteDebugStateForObservedWindow()
