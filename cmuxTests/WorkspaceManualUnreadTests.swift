@@ -262,6 +262,25 @@ final class CommandPaletteSwitcherSearchIndexerTests: XCTestCase {
         XCTAssertNotNil(CommandPaletteFuzzyMatcher.score(query: "4317", candidates: candidates))
     }
 
+    func testKeywordsIncludeWorkspaceDescriptionMetadata() {
+        let metadata = CommandPaletteSwitcherSearchMetadata(
+            directories: [],
+            branches: [],
+            ports: [],
+            description: "Ship checklist\n- verify build\n- write release notes"
+        )
+
+        let keywords = CommandPaletteSwitcherSearchIndexer.keywords(
+            baseKeywords: ["workspace"],
+            metadata: metadata
+        )
+
+        XCTAssertTrue(keywords.contains("description"))
+        XCTAssertTrue(keywords.contains("notes"))
+        XCTAssertTrue(keywords.contains("checklist"))
+        XCTAssertTrue(keywords.contains("release"))
+    }
+
     func testWorkspaceDetailOmitsSplitDirectoryAndBranchTokens() {
         let metadata = CommandPaletteSwitcherSearchMetadata(
             directories: ["/Users/example/dev/cmuxterm-hq/worktrees/feat-cmd-palette"],

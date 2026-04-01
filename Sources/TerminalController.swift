@@ -2898,6 +2898,7 @@ class TerminalController {
             "ref": v2Ref(kind: .workspace, uuid: workspace.id),
             "index": index,
             "title": workspace.title,
+            "description": v2OrNull(workspace.customDescription),
             "selected": selected,
             "pinned": workspace.isPinned,
             "panes": panes
@@ -3293,6 +3294,7 @@ class TerminalController {
                     "ref": v2Ref(kind: .workspace, uuid: ws.id),
                     "index": index,
                     "title": ws.title,
+                    "description": v2OrNull(ws.customDescription),
                     "selected": ws.id == tabManager.selectedTabId,
                     "pinned": ws.isPinned,
                     "listening_ports": ws.listeningPorts,
@@ -3341,6 +3343,7 @@ class TerminalController {
 
         let requestedTitle = v2RawString(params, "title")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (requestedTitle?.isEmpty == false) ? requestedTitle : nil
+        let description = v2RawString(params, "description")
 
         var newId: UUID?
         let shouldFocus = v2FocusAllowed()
@@ -3353,6 +3356,7 @@ class TerminalController {
                 select: shouldFocus,
                 eagerLoadTerminal: !shouldFocus
             )
+            ws.setCustomDescription(description)
             newId = ws.id
         }
 
@@ -3414,6 +3418,7 @@ class TerminalController {
                     "id": workspace.id.uuidString,
                     "ref": v2Ref(kind: .workspace, uuid: workspace.id),
                     "title": workspace.title,
+                    "description": v2OrNull(workspace.customDescription),
                     "selected": true,
                     "pinned": workspace.isPinned,
                     "listening_ports": workspace.listeningPorts,
@@ -4020,6 +4025,7 @@ class TerminalController {
 
         let supportedActions = [
             "pin", "unpin", "rename", "clear_name",
+            "set_description", "clear_description",
             "move_up", "move_down", "move_top",
             "close_others", "close_above", "close_below",
             "mark_read", "mark_unread",
@@ -4092,6 +4098,19 @@ class TerminalController {
             case "clear_name":
                 tabManager.clearCustomTitle(tabId: workspace.id)
                 finish(["title": workspace.title])
+
+            case "set_description":
+                guard let descriptionRaw = v2String(params, "description"),
+                      !descriptionRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    result = .err(code: "invalid_params", message: "Missing or invalid description", data: nil)
+                    return
+                }
+                tabManager.setCustomDescription(tabId: workspace.id, description: descriptionRaw)
+                finish(["description": v2OrNull(workspace.customDescription)])
+
+            case "clear_description":
+                tabManager.clearCustomDescription(tabId: workspace.id)
+                finish(["description": NSNull()])
 
             case "move_up":
                 guard let currentIndex = tabManager.tabs.firstIndex(where: { $0.id == workspace.id }) else {

@@ -1603,6 +1603,7 @@ struct ContentView: View {
     @State private var commandPaletteQuery: String = ""
     @State private var commandPaletteMode: CommandPaletteMode = .commands
     @State private var commandPaletteRenameDraft: String = ""
+    @State private var commandPaletteWorkspaceDescriptionDraft: String = ""
     @State private var commandPaletteSelectedResultIndex: Int = 0
     @State private var commandPaletteSelectionAnchorCommandID: String?
     @State private var commandPaletteHoveredResultIndex: Int?
@@ -1639,6 +1640,7 @@ struct ContentView: View {
     private var commandPaletteSearchAllSurfaces = CommandPaletteSwitcherSearchSettings.defaultSearchAllSurfaces
     @AppStorage(BrowserLinkOpenSettings.openSidebarPullRequestLinksInCmuxBrowserKey)
     private var openSidebarPullRequestLinksInCmuxBrowser = BrowserLinkOpenSettings.defaultOpenSidebarPullRequestLinksInCmuxBrowser
+    @State private var commandPaletteShouldFocusWorkspaceDescriptionEditor = false
     @FocusState private var isCommandPaletteSearchFocused: Bool
     @FocusState private var isCommandPaletteRenameFocused: Bool
 
@@ -1646,6 +1648,7 @@ struct ContentView: View {
         case commands
         case renameInput(CommandPaletteRenameTarget)
         case renameConfirm(CommandPaletteRenameTarget, proposedName: String)
+        case workspaceDescriptionInput(CommandPaletteWorkspaceDescriptionTarget)
     }
 
     private enum CommandPaletteListScope: String {
@@ -1697,6 +1700,39 @@ struct ContentView: View {
             case .tab:
                 return String(localized: "commandPalette.rename.tabPlaceholder", defaultValue: "Tab name")
             }
+        }
+    }
+
+    private struct CommandPaletteWorkspaceDescriptionTarget: Equatable {
+        let workspaceId: UUID
+        let currentDescription: String
+
+        var title: String {
+            String(
+                localized: "commandPalette.description.workspaceTitle",
+                defaultValue: "Edit Workspace Description"
+            )
+        }
+
+        var supportingText: String {
+            String(
+                localized: "commandPalette.description.workspaceSupportingText",
+                defaultValue: "Write notes for this workspace. Markdown formatting is supported."
+            )
+        }
+
+        var placeholder: String {
+            String(
+                localized: "commandPalette.description.workspacePlaceholder",
+                defaultValue: "Workspace description"
+            )
+        }
+
+        var inputHint: String {
+            String(
+                localized: "commandPalette.description.workspaceInputHint",
+                defaultValue: "Press Command-Return to save. Press Return for a new line, or Escape to cancel."
+            )
         }
     }
 
@@ -1926,6 +1962,7 @@ struct ContentView: View {
         static let hasWorkspace = "workspace.hasSelection"
         static let workspaceName = "workspace.name"
         static let workspaceHasCustomName = "workspace.hasCustomName"
+        static let workspaceHasCustomDescription = "workspace.hasCustomDescription"
         static let workspaceMinimalModeEnabled = "workspace.minimalModeEnabled"
         static let workspaceShouldPin = "workspace.shouldPin"
         static let workspaceHasPullRequests = "workspace.hasPullRequests"
@@ -2997,6 +3034,17 @@ struct ContentView: View {
             openCommandPaletteRenameWorkspaceInput()
         })
 
+        view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPaletteEditWorkspaceDescriptionRequested)) { notification in
+            let requestedWindow = notification.object as? NSWindow
+            guard Self.shouldHandleCommandPaletteRequest(
+                observedWindow: observedWindow,
+                requestedWindow: requestedWindow,
+                keyWindow: NSApp.keyWindow,
+                mainWindow: NSApp.mainWindow
+            ) else { return }
+            openCommandPaletteWorkspaceDescriptionInput()
+        })
+
         view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPaletteMoveSelection)) { notification in
             guard isCommandPalettePresented else { return }
             guard case .commands = commandPaletteMode else { return }
@@ -3589,7 +3637,15 @@ struct ContentView: View {
     private var commandPaletteOverlay: some View {
         GeometryReader { proxy in
             let maxAllowedWidth = max(340, proxy.size.width - 260)
-            let targetWidth = min(560, maxAllowedWidth)
+            let preferredWidth: CGFloat = {
+                switch commandPaletteMode {
+                case .workspaceDescriptionInput:
+                    return 620
+                case .commands, .renameInput, .renameConfirm:
+                    return 560
+                }
+            }()
+            let targetWidth = min(preferredWidth, maxAllowedWidth)
 
             ZStack(alignment: .top) {
                 Color.clear
@@ -3616,6 +3672,8 @@ struct ContentView: View {
                         commandPaletteRenameInputView(target: target)
                     case let .renameConfirm(target, proposedName):
                         commandPaletteRenameConfirmView(target: target, proposedName: proposedName)
+                    case .workspaceDescriptionInput(let target):
+                        commandPaletteWorkspaceDescriptionInputView(target: target)
                     }
                 }
                 .frame(width: targetWidth)
@@ -3891,6 +3949,56 @@ struct ContentView: View {
         }
     }
 
+    private func commandPaletteWorkspaceDescriptionInputView(
+        target: CommandPaletteWorkspaceDescriptionTarget
+    ) -> some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(target.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(target.supportingText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            CommandPaletteMultilineTextEditor(
+                text: $commandPaletteWorkspaceDescriptionDraft,
+                placeholder: target.placeholder,
+                accessibilityLabel: target.title,
+                accessibilityIdentifier: "CommandPaletteWorkspaceDescriptionEditor",
+                isFocused: commandPaletteShouldFocusWorkspaceDescriptionEditor,
+                onCommandReturn: {
+                    applyWorkspaceDescriptionFlow(target: target, proposedDescription: commandPaletteWorkspaceDescriptionDraft)
+                }
+            )
+            .frame(minHeight: 140, idealHeight: 170, maxHeight: 240)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+            .onTapGesture {
+                handleCommandPaletteWorkspaceDescriptionInteraction()
+            }
+
+            Divider()
+
+            Text(target.inputHint)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+        }
+        .onAppear {
+            resetCommandPaletteWorkspaceDescriptionFocus()
+        }
+    }
+
     private final class CommandPaletteNativeTextField: NSTextField {
         var onHandleKeyEvent: ((NSEvent, NSTextView?) -> Bool)?
 
@@ -4125,6 +4233,233 @@ struct ContentView: View {
             nsView.onHandleKeyEvent = nil
             coordinator.detachEditorTextDidChangeObserver()
             coordinator.parentField = nil
+        }
+    }
+
+    private struct CommandPaletteMultilineTextEditor: NSViewRepresentable {
+        @Binding var text: String
+        let placeholder: String
+        let accessibilityLabel: String
+        let accessibilityIdentifier: String
+        let isFocused: Bool
+        let onCommandReturn: () -> Void
+
+        func makeCoordinator() -> Coordinator {
+            Coordinator(parent: self)
+        }
+
+        func makeNSView(context: Context) -> CommandPaletteMultilineTextEditorView {
+            let view = CommandPaletteMultilineTextEditorView()
+            view.placeholder = placeholder
+            view.textView.string = text
+            view.textView.delegate = context.coordinator
+            view.textView.onCommandReturn = onCommandReturn
+            view.textView.setAccessibilityLabel(accessibilityLabel)
+            view.textView.setAccessibilityIdentifier(accessibilityIdentifier)
+            view.setAccessibilityIdentifier(accessibilityIdentifier)
+            return view
+        }
+
+        func updateNSView(_ nsView: CommandPaletteMultilineTextEditorView, context: Context) {
+            context.coordinator.parent = self
+            if nsView.textView.string != text {
+                nsView.textView.string = text
+            }
+            nsView.placeholder = placeholder
+            nsView.textView.onCommandReturn = onCommandReturn
+            nsView.textView.setAccessibilityLabel(accessibilityLabel)
+            nsView.textView.setAccessibilityIdentifier(accessibilityIdentifier)
+            nsView.setAccessibilityIdentifier(accessibilityIdentifier)
+
+            guard isFocused,
+                  let window = nsView.window,
+                  window.firstResponder !== nsView.textView else { return }
+            DispatchQueue.main.async {
+                guard self.isFocused,
+                      let window = nsView.window,
+                      window.firstResponder !== nsView.textView else { return }
+                window.makeFirstResponder(nsView.textView)
+                let length = (nsView.textView.string as NSString).length
+                nsView.textView.setSelectedRange(NSRange(location: length, length: 0))
+            }
+        }
+
+        final class Coordinator: NSObject, NSTextViewDelegate {
+            var parent: CommandPaletteMultilineTextEditor
+
+            init(parent: CommandPaletteMultilineTextEditor) {
+                self.parent = parent
+            }
+
+            func textDidChange(_ notification: Notification) {
+                guard let textView = notification.object as? NSTextView else { return }
+                parent.text = textView.string
+            }
+        }
+    }
+
+    private final class CommandPaletteMultilineTextView: NSTextView {
+        var onCommandReturn: (() -> Void)?
+
+        override func keyDown(with event: NSEvent) {
+            let normalizedFlags = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting([.numericPad, .function, .capsLock])
+            if (event.keyCode == 36 || event.keyCode == 76) && normalizedFlags == [.command] {
+                onCommandReturn?()
+                return
+            }
+            super.keyDown(with: event)
+        }
+    }
+
+    private final class CommandPaletteMultilineEditorScrollView: NSScrollView {
+        weak var focusTextView: NSTextView?
+
+        override func mouseDown(with event: NSEvent) {
+            if let focusTextView {
+                _ = window?.makeFirstResponder(focusTextView)
+            }
+            super.mouseDown(with: event)
+        }
+    }
+
+    private final class CommandPaletteMultilineTextEditorView: NSView {
+        private static let textInset = NSSize(width: 9, height: 9)
+
+        let scrollView = CommandPaletteMultilineEditorScrollView()
+        let textView = CommandPaletteMultilineTextView()
+        private let placeholderField = NSTextField(labelWithString: "")
+
+        var placeholder: String = "" {
+            didSet {
+                placeholderField.stringValue = placeholder
+                updatePlaceholderVisibility()
+            }
+        }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+
+            wantsLayer = true
+            layer?.cornerRadius = 8
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+
+            scrollView.translatesAutoresizingMaskIntoConstraints = false
+            scrollView.borderType = .noBorder
+            scrollView.drawsBackground = false
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.hasVerticalScroller = true
+            scrollView.focusTextView = textView
+
+            textView.translatesAutoresizingMaskIntoConstraints = false
+            textView.isEditable = true
+            textView.isSelectable = true
+            textView.isRichText = false
+            textView.importsGraphics = false
+            textView.isHorizontallyResizable = false
+            textView.isVerticallyResizable = true
+            textView.autoresizingMask = [.width]
+            textView.backgroundColor = .clear
+            textView.drawsBackground = false
+            textView.font = .systemFont(ofSize: 13)
+            textView.textColor = .labelColor
+            textView.insertionPointColor = .labelColor
+            textView.textContainerInset = Self.textInset
+            textView.textContainer?.lineFragmentPadding = 0
+            textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+            textView.textContainer?.widthTracksTextView = true
+            textView.minSize = .zero
+            textView.maxSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+
+            scrollView.documentView = textView
+            addSubview(scrollView)
+
+            placeholderField.translatesAutoresizingMaskIntoConstraints = false
+            placeholderField.font = .systemFont(ofSize: 13)
+            placeholderField.textColor = .secondaryLabelColor
+            placeholderField.lineBreakMode = .byWordWrapping
+            placeholderField.maximumNumberOfLines = 0
+            placeholderField.isBordered = false
+            placeholderField.drawsBackground = false
+            placeholderField.isEditable = false
+            placeholderField.isSelectable = false
+            scrollView.contentView.addSubview(placeholderField)
+
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(textDidChange(_:)),
+                name: NSText.didChangeNotification,
+                object: textView
+            )
+
+            NSLayoutConstraint.activate([
+                scrollView.topAnchor.constraint(equalTo: topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+                placeholderField.topAnchor.constraint(
+                    equalTo: scrollView.contentView.topAnchor,
+                    constant: Self.textInset.height
+                ),
+                placeholderField.leadingAnchor.constraint(
+                    equalTo: scrollView.contentView.leadingAnchor,
+                    constant: Self.textInset.width
+                ),
+                placeholderField.trailingAnchor.constraint(
+                    lessThanOrEqualTo: scrollView.contentView.trailingAnchor,
+                    constant: -Self.textInset.width
+                ),
+            ])
+
+            updatePlaceholderVisibility()
+        }
+
+        override func layout() {
+            super.layout()
+            syncTextViewFrameToContentSize()
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        @objc
+        private func textDidChange(_ notification: Notification) {
+            updatePlaceholderVisibility()
+        }
+
+        private func updatePlaceholderVisibility() {
+            placeholderField.isHidden = textView.string.isEmpty == false
+        }
+
+        private func syncTextViewFrameToContentSize() {
+            let contentSize = scrollView.contentSize
+            guard contentSize.width > 0, contentSize.height > 0 else { return }
+
+            textView.minSize = NSSize(width: 0, height: contentSize.height)
+            textView.textContainer?.containerSize = NSSize(
+                width: contentSize.width,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+
+            let targetSize = NSSize(
+                width: contentSize.width,
+                height: max(textView.frame.height, contentSize.height)
+            )
+            if textView.frame.size != targetSize {
+                textView.frame = NSRect(origin: .zero, size: targetSize)
+            }
         }
     }
 
@@ -5045,7 +5380,8 @@ struct ContentView: View {
         return CommandPaletteSwitcherSearchMetadata(
             directories: directories,
             branches: branches,
-            ports: ports
+            ports: ports,
+            description: workspace.customDescription
         )
     }
 
@@ -5191,6 +5527,8 @@ struct ContentView: View {
             return .renameTab
         case "palette.renameWorkspace":
             return .renameWorkspace
+        case "palette.editWorkspaceDescription":
+            return .editWorkspaceDescription
         case "palette.nextWorkspace":
             return .nextSidebarTab
         case "palette.previousWorkspace":
@@ -5273,6 +5611,7 @@ struct ContentView: View {
             snapshot.setBool(CommandPaletteContextKeys.hasWorkspace, true)
             snapshot.setString(CommandPaletteContextKeys.workspaceName, workspaceDisplayName(workspace))
             snapshot.setBool(CommandPaletteContextKeys.workspaceHasCustomName, workspace.customTitle != nil)
+            snapshot.setBool(CommandPaletteContextKeys.workspaceHasCustomDescription, workspace.hasCustomDescription)
             snapshot.setBool(CommandPaletteContextKeys.workspaceShouldPin, !workspace.isPinned)
             snapshot.setBool(
                 CommandPaletteContextKeys.workspaceHasPullRequests,
@@ -5588,6 +5927,16 @@ struct ContentView: View {
         )
         contributions.append(
             CommandPaletteCommandContribution(
+                commandId: "palette.editWorkspaceDescription",
+                title: constant(String(localized: "command.editWorkspaceDescription.title", defaultValue: "Edit Workspace Description…")),
+                subtitle: workspaceSubtitle,
+                keywords: ["edit", "workspace", "description", "notes", "markdown"],
+                dismissOnRun: false,
+                when: { $0.bool(CommandPaletteContextKeys.hasWorkspace) }
+            )
+        )
+        contributions.append(
+            CommandPaletteCommandContribution(
                 commandId: "palette.clearWorkspaceName",
                 title: constant(String(localized: "command.clearWorkspaceName.title", defaultValue: "Clear Workspace Name")),
                 subtitle: workspaceSubtitle,
@@ -5595,6 +5944,18 @@ struct ContentView: View {
                 when: {
                     $0.bool(CommandPaletteContextKeys.hasWorkspace)
                         && $0.bool(CommandPaletteContextKeys.workspaceHasCustomName)
+                }
+            )
+        )
+        contributions.append(
+            CommandPaletteCommandContribution(
+                commandId: "palette.clearWorkspaceDescription",
+                title: constant(String(localized: "command.clearWorkspaceDescription.title", defaultValue: "Clear Workspace Description")),
+                subtitle: workspaceSubtitle,
+                keywords: ["clear", "workspace", "description", "notes"],
+                when: {
+                    $0.bool(CommandPaletteContextKeys.hasWorkspace)
+                        && $0.bool(CommandPaletteContextKeys.workspaceHasCustomDescription)
                 }
             )
         )
@@ -6214,12 +6575,22 @@ struct ContentView: View {
         registry.register(commandId: "palette.renameWorkspace") {
             beginRenameWorkspaceFlow()
         }
+        registry.register(commandId: "palette.editWorkspaceDescription") {
+            beginWorkspaceDescriptionFlow()
+        }
         registry.register(commandId: "palette.clearWorkspaceName") {
             guard let workspace = tabManager.selectedWorkspace else {
                 NSSound.beep()
                 return
             }
             tabManager.clearCustomTitle(tabId: workspace.id)
+        }
+        registry.register(commandId: "palette.clearWorkspaceDescription") {
+            guard let workspace = tabManager.selectedWorkspace else {
+                NSSound.beep()
+                return
+            }
+            tabManager.clearCustomDescription(tabId: workspace.id)
         }
         registry.register(commandId: "palette.toggleWorkspacePin") {
             guard let workspace = tabManager.selectedWorkspace else {
@@ -6605,6 +6976,7 @@ struct ContentView: View {
         for port in metadata.ports {
             hasher.combine(port)
         }
+        hasher.combine(metadata.description ?? "")
     }
 
     static func commandPaletteScrollPositionAnchor(
@@ -6796,6 +7168,8 @@ struct ContentView: View {
             continueRenameFlow(target: target)
         case .renameConfirm(let target, let proposedName):
             applyRenameFlow(target: target, proposedName: proposedName)
+        case .workspaceDescriptionInput(let target):
+            applyWorkspaceDescriptionFlow(target: target, proposedDescription: commandPaletteWorkspaceDescriptionDraft)
         }
     }
 
@@ -6856,6 +7230,13 @@ struct ContentView: View {
         beginRenameWorkspaceFlow()
     }
 
+    private func openCommandPaletteWorkspaceDescriptionInput() {
+        if !isCommandPalettePresented {
+            presentCommandPalette(initialQuery: Self.commandPaletteCommandsPrefix)
+        }
+        beginWorkspaceDescriptionFlow()
+    }
+
     private func presentFeedbackComposer() {
         DispatchQueue.main.async {
             isFeedbackComposerPresented = true
@@ -6909,6 +7290,8 @@ struct ContentView: View {
             mode = "rename_input"
         case .renameConfirm:
             mode = "rename_confirm"
+        case .workspaceDescriptionInput:
+            mode = "workspace_description_input"
         }
 
         let rows = Array(commandPaletteVisibleResults.prefix(20)).map { result in
@@ -6972,11 +7355,13 @@ struct ContentView: View {
         commandPaletteMode = .commands
         commandPaletteQuery = ""
         commandPaletteRenameDraft = ""
+        commandPaletteWorkspaceDescriptionDraft = ""
         commandPaletteSelectedResultIndex = 0
         commandPaletteSelectionAnchorCommandID = nil
         commandPaletteHoveredResultIndex = nil
         commandPaletteScrollTargetIndex = nil
         commandPaletteScrollTargetAnchor = nil
+        commandPaletteShouldFocusWorkspaceDescriptionEditor = false
         isCommandPaletteSearchFocused = false
         isCommandPaletteRenameFocused = false
         commandPaletteRestoreFocusTarget = nil
@@ -7203,10 +7588,24 @@ struct ContentView: View {
         applyCommandPaletteInputFocusPolicy(commandPaletteRenameInputFocusPolicy())
     }
 
+    private func resetCommandPaletteWorkspaceDescriptionFocus() {
+        DispatchQueue.main.async {
+            isCommandPaletteSearchFocused = false
+            isCommandPaletteRenameFocused = false
+            commandPaletteShouldFocusWorkspaceDescriptionEditor = true
+        }
+    }
+
     private func handleCommandPaletteRenameInputInteraction() {
         guard isCommandPalettePresented else { return }
         guard case .renameInput = commandPaletteMode else { return }
         applyCommandPaletteInputFocusPolicy(commandPaletteRenameInputFocusPolicy())
+    }
+
+    private func handleCommandPaletteWorkspaceDescriptionInteraction() {
+        guard isCommandPalettePresented else { return }
+        guard case .workspaceDescriptionInput = commandPaletteMode else { return }
+        resetCommandPaletteWorkspaceDescriptionFocus()
     }
 
     private func commandPaletteRenameInputFocusPolicy() -> CommandPaletteInputFocusPolicy {
@@ -7222,6 +7621,7 @@ struct ContentView: View {
 
     private func applyCommandPaletteInputFocusPolicy(_ policy: CommandPaletteInputFocusPolicy) {
         DispatchQueue.main.async {
+            commandPaletteShouldFocusWorkspaceDescriptionEditor = false
             switch policy.focusTarget {
             case .search:
                 isCommandPaletteRenameFocused = false
@@ -7252,7 +7652,7 @@ struct ContentView: View {
             switch commandPaletteMode {
             case .commands, .renameInput:
                 break
-            case .renameConfirm:
+            case .renameConfirm, .workspaceDescriptionInput:
                 return
             }
         }
@@ -7407,6 +7807,18 @@ struct ContentView: View {
         startRenameFlow(target)
     }
 
+    private func beginWorkspaceDescriptionFlow() {
+        guard let workspace = tabManager.selectedWorkspace else {
+            NSSound.beep()
+            return
+        }
+        let target = CommandPaletteWorkspaceDescriptionTarget(
+            workspaceId: workspace.id,
+            currentDescription: workspace.customDescription ?? ""
+        )
+        startWorkspaceDescriptionFlow(target)
+    }
+
     private func beginRenameTabFlow() {
         guard let panelContext = focusedPanelContext else {
             NSSound.beep()
@@ -7431,6 +7843,13 @@ struct ContentView: View {
         syncCommandPaletteDebugStateForObservedWindow()
     }
 
+    private func startWorkspaceDescriptionFlow(_ target: CommandPaletteWorkspaceDescriptionTarget) {
+        commandPaletteWorkspaceDescriptionDraft = target.currentDescription
+        commandPaletteMode = .workspaceDescriptionInput(target)
+        resetCommandPaletteWorkspaceDescriptionFocus()
+        syncCommandPaletteDebugStateForObservedWindow()
+    }
+
     private func continueRenameFlow(target: CommandPaletteRenameTarget) {
         guard case .renameInput(let activeTarget) = commandPaletteMode,
               activeTarget == target else { return }
@@ -7452,6 +7871,18 @@ struct ContentView: View {
             workspace.setPanelCustomTitle(panelId: panelId, title: normalizedName)
         }
 
+        dismissCommandPalette()
+    }
+
+    private func applyWorkspaceDescriptionFlow(
+        target: CommandPaletteWorkspaceDescriptionTarget,
+        proposedDescription: String
+    ) {
+        guard tabManager.tabs.contains(where: { $0.id == target.workspaceId }) else {
+            NSSound.beep()
+            return
+        }
+        tabManager.setCustomDescription(tabId: target.workspaceId, description: proposedDescription)
         dismissCommandPalette()
     }
 
@@ -7574,15 +8005,18 @@ struct CommandPaletteSwitcherSearchMetadata: Equatable, Sendable {
     let directories: [String]
     let branches: [String]
     let ports: [Int]
+    let description: String?
 
     init(
         directories: [String] = [],
         branches: [String] = [],
-        ports: [Int] = []
+        ports: [Int] = [],
+        description: String? = nil
     ) {
         self.directories = directories
         self.branches = branches
         self.ports = ports
+        self.description = description
     }
 }
 
@@ -7610,6 +8044,7 @@ enum CommandPaletteSwitcherSearchIndexer {
         let directoryTokens = metadata.directories.flatMap { directoryTokensForSearch($0, detail: detail) }
         let branchTokens = metadata.branches.flatMap { branchTokensForSearch($0, detail: detail) }
         let portTokens = metadata.ports.flatMap(portTokensForSearch)
+        let descriptionTokens = descriptionTokensForSearch(metadata.description)
 
         var contextKeywords: [String] = []
         if !directoryTokens.isEmpty {
@@ -7621,8 +8056,11 @@ enum CommandPaletteSwitcherSearchIndexer {
         if !portTokens.isEmpty {
             contextKeywords.append(contentsOf: ["port", "ports"])
         }
+        if !descriptionTokens.isEmpty {
+            contextKeywords.append(contentsOf: ["description", "descriptions", "notes", "note"])
+        }
 
-        return contextKeywords + directoryTokens + branchTokens + portTokens
+        return contextKeywords + directoryTokens + branchTokens + portTokens + descriptionTokens
     }
 
     private static func directoryTokensForSearch(
@@ -7666,6 +8104,18 @@ enum CommandPaletteSwitcherSearchIndexer {
         guard (1...65535).contains(port) else { return [] }
         let portText = String(port)
         return [portText, ":\(portText)"]
+    }
+
+    private static func descriptionTokensForSearch(_ rawDescription: String?) -> [String] {
+        let trimmed = rawDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return [] }
+        let normalizedWhitespace = trimmed.replacingOccurrences(
+            of: "\\s+",
+            with: " ",
+            options: .regularExpression
+        )
+        let components = normalizedWhitespace.components(separatedBy: metadataDelimiters).filter { !$0.isEmpty }
+        return uniqueNormalizedPreservingOrder([trimmed, normalizedWhitespace] + components)
     }
 
     private static func uniqueNormalizedPreservingOrder(_ values: [String]) -> [String] {
@@ -11582,6 +12032,13 @@ private struct TabItemView: View, Equatable {
                 .frame(width: trailingAccessoryWidth, height: 16, alignment: .trailing)
             }
 
+            if let description = tab.customDescription {
+                SidebarWorkspaceDescriptionText(
+                    markdown: description,
+                    isActive: usesInvertedActiveForeground
+                )
+            }
+
             if let subtitle = effectiveSubtitle {
                 Text(subtitle)
                     .font(.system(size: 10))
@@ -11910,6 +12367,7 @@ private struct TabItemView: View, Equatable {
             single: String(localized: "contextMenu.markWorkspaceUnread", defaultValue: "Mark Workspace as Unread"),
             isMulti: isMulti)
         let renameWorkspaceShortcut = KeyboardShortcutSettings.shortcut(for: .renameWorkspace)
+        let editWorkspaceDescriptionShortcut = KeyboardShortcutSettings.shortcut(for: .editWorkspaceDescription)
         let closeWorkspaceShortcut = KeyboardShortcutSettings.shortcut(for: .closeWorkspace)
         Button(pinLabel) {
             for id in targetIds {
@@ -11934,6 +12392,25 @@ private struct TabItemView: View, Equatable {
         if tab.hasCustomTitle {
             Button(String(localized: "contextMenu.removeCustomWorkspaceName", defaultValue: "Remove Custom Workspace Name")) {
                 tabManager.clearCustomTitle(tabId: tab.id)
+            }
+        }
+
+        if !isMulti {
+            if let key = editWorkspaceDescriptionShortcut.keyEquivalent {
+                Button(String(localized: "contextMenu.editWorkspaceDescription", defaultValue: "Edit Workspace Description…")) {
+                    beginWorkspaceDescriptionEditFromContextMenu()
+                }
+                .keyboardShortcut(key, modifiers: editWorkspaceDescriptionShortcut.eventModifiers)
+            } else {
+                Button(String(localized: "contextMenu.editWorkspaceDescription", defaultValue: "Edit Workspace Description…")) {
+                    beginWorkspaceDescriptionEditFromContextMenu()
+                }
+            }
+
+            if tab.hasCustomDescription {
+                Button(String(localized: "contextMenu.clearWorkspaceDescription", defaultValue: "Clear Workspace Description")) {
+                    tabManager.clearCustomDescription(tabId: tab.id)
+                }
             }
         }
 
@@ -12708,6 +13185,51 @@ private struct TabItemView: View, Equatable {
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return }
         tabManager.setCustomTitle(tabId: tab.id, title: input.stringValue)
+    }
+
+    private func beginWorkspaceDescriptionEditFromContextMenu() {
+        selectedTabIds = [tab.id]
+        lastSidebarSelectionIndex = index
+        tabManager.selectTab(tab)
+        setSelectionToTabs()
+        _ = AppDelegate.shared?.requestEditWorkspaceDescriptionViaCommandPalette()
+    }
+}
+
+private struct SidebarWorkspaceDescriptionText: View {
+    let markdown: String
+    let isActive: Bool
+
+    @State private var renderedMarkdown: AttributedString?
+
+    var body: some View {
+        Group {
+            if let renderedMarkdown {
+                Text(renderedMarkdown)
+            } else {
+                Text(markdown)
+            }
+        }
+        .font(.system(size: 10.5))
+        .foregroundColor(foregroundColor)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear(perform: renderMarkdown)
+        .onChange(of: markdown) { _ in
+            renderMarkdown()
+        }
+    }
+
+    private var foregroundColor: Color {
+        isActive ? .white.opacity(0.84) : .secondary.opacity(0.95)
+    }
+
+    private func renderMarkdown() {
+        renderedMarkdown = try? AttributedString(
+            markdown: markdown,
+            options: .init(interpretedSyntax: .full)
+        )
     }
 }
 

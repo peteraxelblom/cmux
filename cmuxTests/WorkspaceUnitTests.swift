@@ -108,6 +108,33 @@ final class WorkspaceRenameShortcutDefaultsTests: XCTestCase {
         XCTAssertFalse(shortcut.eventModifiers.contains(.control))
     }
 
+    func testEditWorkspaceDescriptionShortcutDefaultsAndMetadata() {
+        XCTAssertEqual(
+            KeyboardShortcutSettings.Action.editWorkspaceDescription.label,
+            "Edit Workspace Description"
+        )
+        XCTAssertEqual(
+            KeyboardShortcutSettings.Action.editWorkspaceDescription.defaultsKey,
+            "shortcut.editWorkspaceDescription"
+        )
+
+        let shortcut = KeyboardShortcutSettings.Action.editWorkspaceDescription.defaultShortcut
+        XCTAssertEqual(shortcut.key, "e")
+        XCTAssertTrue(shortcut.command)
+        XCTAssertTrue(shortcut.shift)
+        XCTAssertFalse(shortcut.option)
+        XCTAssertFalse(shortcut.control)
+    }
+
+    func testEditWorkspaceDescriptionShortcutConvertsToMenuShortcut() {
+        let shortcut = KeyboardShortcutSettings.Action.editWorkspaceDescription.defaultShortcut
+        XCTAssertNotNil(shortcut.keyEquivalent)
+        XCTAssertTrue(shortcut.eventModifiers.contains(.command))
+        XCTAssertTrue(shortcut.eventModifiers.contains(.shift))
+        XCTAssertFalse(shortcut.eventModifiers.contains(.option))
+        XCTAssertFalse(shortcut.eventModifiers.contains(.control))
+    }
+
     func testCloseWorkspaceShortcutDefaultsAndMetadata() {
         XCTAssertEqual(KeyboardShortcutSettings.Action.closeWorkspace.label, "Close Workspace")
         XCTAssertEqual(KeyboardShortcutSettings.Action.closeWorkspace.defaultsKey, "shortcut.closeWorkspace")
