@@ -86786,13 +86786,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Press Command-Return to save. Press Return for a new line, or Escape to cancel."
+            "value": "Press Enter to save. Press Shift-Enter for a new line, or Escape to cancel."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Command-Return で保存します。Return で改行、Escape でキャンセルします。"
+            "value": "Enter で保存します。Shift-Enter で改行、Escape でキャンセルします。"
           }
         }
       }

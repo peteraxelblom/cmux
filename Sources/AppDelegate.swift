@@ -5346,7 +5346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return nil
     }
 
-    private func commandPaletteRequiresCommandReturnToSubmit(in window: NSWindow) -> Bool {
+    private func commandPaletteUsesMultilineDescriptionInput(in window: NSWindow) -> Bool {
         guard let windowId = mainWindowId(for: window) else { return false }
         return commandPaletteSnapshot(windowId: windowId).mode == "workspace_description_input"
     }
@@ -9582,7 +9582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if commandPaletteInteractiveInTargetWindow,
            let paletteWindow = commandPaletteShortcutWindow {
             let paletteFieldEditorHasMarkedText = commandPaletteFieldEditorHasMarkedText(in: paletteWindow)
-            let paletteRequiresCommandReturn = commandPaletteRequiresCommandReturnToSubmit(in: paletteWindow)
+            let paletteUsesMultilineDescriptionInput = commandPaletteUsesMultilineDescriptionInput(in: paletteWindow)
             let normalizedReturnFlags = event.modifierFlags
                 .intersection(.deviceIndependentFlagsMask)
                 .subtracting([.numericPad, .function, .capsLock])
@@ -9595,8 +9595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
 
             let shouldSubmitCommandPalette =
-                paletteRequiresCommandReturn
-                ? (event.keyCode == 36 || event.keyCode == 76) && normalizedReturnFlags == [.command]
+                paletteUsesMultilineDescriptionInput
+                ? (event.keyCode == 36 || event.keyCode == 76) && normalizedReturnFlags.isEmpty
                 : shouldSubmitCommandPaletteWithReturn(
                     keyCode: event.keyCode,
                     flags: event.modifierFlags

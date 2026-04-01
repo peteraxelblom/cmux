@@ -3452,6 +3452,119 @@ final class AppDelegateShortcutRoutingTests: XCTestCase {
         XCTAssertEqual(workspace.panels.count, surfaceCountBefore + 1, "Cmd+T keyCode fallback should create a new surface")
     }
 
+    func testReturnSubmitsWorkspaceDescriptionPalette() {
+        guard let appDelegate = AppDelegate.shared else {
+            XCTFail("Expected AppDelegate.shared")
+            return
+        }
+
+        let windowId = appDelegate.createMainWindow()
+        defer { closeWindow(withId: windowId) }
+
+        guard let window = window(withId: windowId) else {
+            XCTFail("Expected test window")
+            return
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        appDelegate.setCommandPaletteVisible(true, for: window)
+        appDelegate.setCommandPaletteSnapshot(
+            CommandPaletteDebugSnapshot(query: "", mode: "workspace_description_input", results: []),
+            for: window
+        )
+        defer {
+            appDelegate.setCommandPaletteVisible(false, for: window)
+            appDelegate.setCommandPaletteSnapshot(.empty, for: window)
+        }
+
+        let submitExpectation = expectation(description: "Return should submit workspace description palette")
+        let submitToken = NotificationCenter.default.addObserver(
+            forName: .commandPaletteSubmitRequested,
+            object: window,
+            queue: nil
+        ) { _ in
+            submitExpectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(submitToken) }
+
+        guard let event = makeKeyDownEvent(
+            key: "\r",
+            modifiers: [],
+            keyCode: 36,
+            windowNumber: window.windowNumber
+        ) else {
+            XCTFail("Failed to construct Return event")
+            return
+        }
+
+#if DEBUG
+        XCTAssertTrue(appDelegate.debugHandleCustomShortcut(event: event))
+#else
+        XCTFail("debugHandleCustomShortcut is only available in DEBUG")
+#endif
+
+        wait(for: [submitExpectation], timeout: 0.2)
+    }
+
+    func testShiftReturnDoesNotSubmitWorkspaceDescriptionPalette() {
+        guard let appDelegate = AppDelegate.shared else {
+            XCTFail("Expected AppDelegate.shared")
+            return
+        }
+
+        let windowId = appDelegate.createMainWindow()
+        defer { closeWindow(withId: windowId) }
+
+        guard let window = window(withId: windowId) else {
+            XCTFail("Expected test window")
+            return
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        appDelegate.setCommandPaletteVisible(true, for: window)
+        appDelegate.setCommandPaletteSnapshot(
+            CommandPaletteDebugSnapshot(query: "", mode: "workspace_description_input", results: []),
+            for: window
+        )
+        defer {
+            appDelegate.setCommandPaletteVisible(false, for: window)
+            appDelegate.setCommandPaletteSnapshot(.empty, for: window)
+        }
+
+        let submitExpectation = expectation(description: "Shift-Return should not submit workspace description palette")
+        submitExpectation.isInverted = true
+        let submitToken = NotificationCenter.default.addObserver(
+            forName: .commandPaletteSubmitRequested,
+            object: window,
+            queue: nil
+        ) { _ in
+            submitExpectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(submitToken) }
+
+        guard let event = makeKeyDownEvent(
+            key: "\r",
+            modifiers: [.shift],
+            keyCode: 36,
+            windowNumber: window.windowNumber
+        ) else {
+            XCTFail("Failed to construct Shift-Return event")
+            return
+        }
+
+#if DEBUG
+        XCTAssertFalse(appDelegate.debugHandleCustomShortcut(event: event))
+#else
+        XCTFail("debugHandleCustomShortcut is only available in DEBUG")
+#endif
+
+        wait(for: [submitExpectation], timeout: 0.2)
+    }
+
     private func makeKeyDownEvent(
         key: String,
         modifiers: NSEvent.ModifierFlags,

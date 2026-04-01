@@ -1604,6 +1604,7 @@ struct ContentView: View {
     @State private var commandPaletteMode: CommandPaletteMode = .commands
     @State private var commandPaletteRenameDraft: String = ""
     @State private var commandPaletteWorkspaceDescriptionDraft: String = ""
+    @State private var commandPaletteWorkspaceDescriptionHeight: CGFloat = CommandPaletteMultilineTextEditor.defaultMinimumHeight
     @State private var commandPaletteSelectedResultIndex: Int = 0
     @State private var commandPaletteSelectionAnchorCommandID: String?
     @State private var commandPaletteHoveredResultIndex: Int?
@@ -1711,13 +1712,6 @@ struct ContentView: View {
             String(
                 localized: "commandPalette.description.workspaceTitle",
                 defaultValue: "Edit Workspace Description"
-            )
-        }
-
-        var supportingText: String {
-            String(
-                localized: "commandPalette.description.workspaceSupportingText",
-                defaultValue: "Write notes for this workspace. Markdown formatting is supported."
             )
         }
 
@@ -3640,7 +3634,7 @@ struct ContentView: View {
             let preferredWidth: CGFloat = {
                 switch commandPaletteMode {
                 case .workspaceDescriptionInput:
-                    return 620
+                    return 560
                 case .commands, .renameInput, .renameConfirm:
                     return 560
                 }
@@ -3953,46 +3947,30 @@ struct ContentView: View {
         target: CommandPaletteWorkspaceDescriptionTarget
     ) -> some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(target.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(target.supportingText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-
             CommandPaletteMultilineTextEditor(
                 text: $commandPaletteWorkspaceDescriptionDraft,
                 placeholder: target.placeholder,
                 accessibilityLabel: target.title,
                 accessibilityIdentifier: "CommandPaletteWorkspaceDescriptionEditor",
                 isFocused: commandPaletteShouldFocusWorkspaceDescriptionEditor,
-                onCommandReturn: {
+                measuredHeight: $commandPaletteWorkspaceDescriptionHeight,
+                onSubmit: {
                     applyWorkspaceDescriptionFlow(target: target, proposedDescription: commandPaletteWorkspaceDescriptionDraft)
                 }
             )
-            .frame(minHeight: 140, idealHeight: 170, maxHeight: 240)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
-            .onTapGesture {
-                handleCommandPaletteWorkspaceDescriptionInteraction()
-            }
+            .frame(height: commandPaletteWorkspaceDescriptionHeight)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
 
             Divider()
 
             Text(target.inputHint)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
         }
         .onAppear {
             resetCommandPaletteWorkspaceDescriptionFocus()
@@ -4237,12 +4215,15 @@ struct ContentView: View {
     }
 
     private struct CommandPaletteMultilineTextEditor: NSViewRepresentable {
+        static let defaultMinimumHeight: CGFloat = 102
+
         @Binding var text: String
         let placeholder: String
         let accessibilityLabel: String
         let accessibilityIdentifier: String
         let isFocused: Bool
-        let onCommandReturn: () -> Void
+        @Binding var measuredHeight: CGFloat
+        let onSubmit: () -> Void
 
         func makeCoordinator() -> Coordinator {
             Coordinator(parent: self)
@@ -4253,7 +4234,10 @@ struct ContentView: View {
             view.placeholder = placeholder
             view.textView.string = text
             view.textView.delegate = context.coordinator
-            view.textView.onCommandReturn = onCommandReturn
+            view.textView.onSubmit = onSubmit
+            view.onHeightChange = { [weak coordinator = context.coordinator] height in
+                coordinator?.updateMeasuredHeight(height)
+            }
             view.textView.setAccessibilityLabel(accessibilityLabel)
             view.textView.setAccessibilityIdentifier(accessibilityIdentifier)
             view.setAccessibilityIdentifier(accessibilityIdentifier)
@@ -4266,22 +4250,15 @@ struct ContentView: View {
                 nsView.textView.string = text
             }
             nsView.placeholder = placeholder
-            nsView.textView.onCommandReturn = onCommandReturn
+            nsView.textView.onSubmit = onSubmit
+            nsView.onHeightChange = { [weak coordinator = context.coordinator] height in
+                coordinator?.updateMeasuredHeight(height)
+            }
             nsView.textView.setAccessibilityLabel(accessibilityLabel)
             nsView.textView.setAccessibilityIdentifier(accessibilityIdentifier)
             nsView.setAccessibilityIdentifier(accessibilityIdentifier)
-
-            guard isFocused,
-                  let window = nsView.window,
-                  window.firstResponder !== nsView.textView else { return }
-            DispatchQueue.main.async {
-                guard self.isFocused,
-                      let window = nsView.window,
-                      window.firstResponder !== nsView.textView else { return }
-                window.makeFirstResponder(nsView.textView)
-                let length = (nsView.textView.string as NSString).length
-                nsView.textView.setSelectedRange(NSRange(location: length, length: 0))
-            }
+            nsView.wantsTextFocus = isFocused
+            nsView.recalculateHeight()
         }
 
         final class Coordinator: NSObject, NSTextViewDelegate {
@@ -4295,19 +4272,34 @@ struct ContentView: View {
                 guard let textView = notification.object as? NSTextView else { return }
                 parent.text = textView.string
             }
+
+            func updateMeasuredHeight(_ height: CGFloat) {
+                guard abs(parent.measuredHeight - height) > 0.5 else { return }
+                DispatchQueue.main.async {
+                    self.parent.measuredHeight = height
+                }
+            }
         }
     }
 
     private final class CommandPaletteMultilineTextView: NSTextView {
-        var onCommandReturn: (() -> Void)?
+        var onSubmit: (() -> Void)?
+
+        override var acceptsFirstResponder: Bool { true }
 
         override func keyDown(with event: NSEvent) {
             let normalizedFlags = event.modifierFlags
                 .intersection(.deviceIndependentFlagsMask)
                 .subtracting([.numericPad, .function, .capsLock])
-            if (event.keyCode == 36 || event.keyCode == 76) && normalizedFlags == [.command] {
-                onCommandReturn?()
-                return
+            if event.keyCode == 36 || event.keyCode == 76 {
+                if normalizedFlags.isEmpty {
+                    onSubmit?()
+                    return
+                }
+                if normalizedFlags == [.shift] {
+                    super.keyDown(with: event)
+                    return
+                }
             }
             super.keyDown(with: event)
         }
@@ -4326,10 +4318,18 @@ struct ContentView: View {
 
     private final class CommandPaletteMultilineTextEditorView: NSView {
         private static let textInset = NSSize(width: 9, height: 9)
+        private static let minimumLineCount = 5
+        private static let maximumHeight: CGFloat = 220
 
         let scrollView = CommandPaletteMultilineEditorScrollView()
         let textView = CommandPaletteMultilineTextView()
-        private let placeholderField = NSTextField(labelWithString: "")
+        private let placeholderField = FeedbackComposerPassthroughLabel(labelWithString: "")
+        var onHeightChange: ((CGFloat) -> Void)?
+        var wantsTextFocus = false {
+            didSet {
+                focusTextViewIfNeeded()
+            }
+        }
 
         var placeholder: String = "" {
             didSet {
@@ -4340,12 +4340,6 @@ struct ContentView: View {
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
-
-            wantsLayer = true
-            layer?.cornerRadius = 8
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor.separatorColor.cgColor
-            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
 
             scrollView.translatesAutoresizingMaskIntoConstraints = false
             scrollView.borderType = .noBorder
@@ -4424,6 +4418,12 @@ struct ContentView: View {
         override func layout() {
             super.layout()
             syncTextViewFrameToContentSize()
+            publishHeight()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusTextViewIfNeeded()
         }
 
         required init?(coder: NSCoder) {
@@ -4437,10 +4437,16 @@ struct ContentView: View {
         @objc
         private func textDidChange(_ notification: Notification) {
             updatePlaceholderVisibility()
+            publishHeight()
         }
 
         private func updatePlaceholderVisibility() {
             placeholderField.isHidden = textView.string.isEmpty == false
+        }
+
+        func recalculateHeight() {
+            syncTextViewFrameToContentSize()
+            publishHeight()
         }
 
         private func syncTextViewFrameToContentSize() {
@@ -4459,6 +4465,39 @@ struct ContentView: View {
             )
             if textView.frame.size != targetSize {
                 textView.frame = NSRect(origin: .zero, size: targetSize)
+            }
+        }
+
+        private func publishHeight() {
+            onHeightChange?(measuredHeight())
+        }
+
+        private func measuredHeight() -> CGFloat {
+            guard let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer else {
+                return Self.minimumHeight(for: textView)
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            let usedHeight = ceil(layoutManager.usedRect(for: textContainer).height)
+            let totalHeight = usedHeight + (Self.textInset.height * 2)
+            return min(Self.maximumHeight, max(Self.minimumHeight(for: textView), totalHeight))
+        }
+
+        private static func minimumHeight(for textView: NSTextView) -> CGFloat {
+            let font = textView.font ?? .systemFont(ofSize: 13)
+            let lineHeight = textView.layoutManager?.defaultLineHeight(for: font) ?? 16
+            return ceil(lineHeight * CGFloat(minimumLineCount) + (textInset.height * 2))
+        }
+
+        private func focusTextViewIfNeeded() {
+            guard wantsTextFocus else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsTextFocus, let window = self.window else { return }
+                if window.firstResponder !== self.textView {
+                    _ = window.makeFirstResponder(self.textView)
+                    let length = (self.textView.string as NSString).length
+                    self.textView.setSelectedRange(NSRange(location: length, length: 0))
+                }
             }
         }
     }
@@ -7356,6 +7395,7 @@ struct ContentView: View {
         commandPaletteQuery = ""
         commandPaletteRenameDraft = ""
         commandPaletteWorkspaceDescriptionDraft = ""
+        commandPaletteWorkspaceDescriptionHeight = CommandPaletteMultilineTextEditor.defaultMinimumHeight
         commandPaletteSelectedResultIndex = 0
         commandPaletteSelectionAnchorCommandID = nil
         commandPaletteHoveredResultIndex = nil
@@ -7602,12 +7642,6 @@ struct ContentView: View {
         applyCommandPaletteInputFocusPolicy(commandPaletteRenameInputFocusPolicy())
     }
 
-    private func handleCommandPaletteWorkspaceDescriptionInteraction() {
-        guard isCommandPalettePresented else { return }
-        guard case .workspaceDescriptionInput = commandPaletteMode else { return }
-        resetCommandPaletteWorkspaceDescriptionFocus()
-    }
-
     private func commandPaletteRenameInputFocusPolicy() -> CommandPaletteInputFocusPolicy {
         let selectAllOnFocus = CommandPaletteRenameSelectionSettings.selectAllOnFocusEnabled()
         let selectionBehavior: CommandPaletteTextSelectionBehavior = selectAllOnFocus
@@ -7845,6 +7879,7 @@ struct ContentView: View {
 
     private func startWorkspaceDescriptionFlow(_ target: CommandPaletteWorkspaceDescriptionTarget) {
         commandPaletteWorkspaceDescriptionDraft = target.currentDescription
+        commandPaletteWorkspaceDescriptionHeight = CommandPaletteMultilineTextEditor.defaultMinimumHeight
         commandPaletteMode = .workspaceDescriptionInput(target)
         resetCommandPaletteWorkspaceDescriptionFocus()
         syncCommandPaletteDebugStateForObservedWindow()
